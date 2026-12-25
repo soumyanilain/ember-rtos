@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ember RTOS live demo</title>
+<meta name="claude:search" content="Live demo of Ember RTOS, a preemptive real-time kernel for ARM Cortex-M3. Compiled ARM firmware runs in the page on a simulated chip, with a scrolling task timeline, a priority inheritance switch that reproduces the Mars Pathfinder bug, and a UART terminal. An embedded systems portfolio project.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--ink:light-dark(#0c0d0e,#eceded);--soft:light-dark(#4c5055,#a4a8ad);--panel:light-dark(#f7f7f8,#1e2023);--line:light-dark(#c4c7cb,#383b40);--hot:#ff4f00;--mid:light-dark(#8d9298,#6d737a);--mono:'Geist Mono',ui-monospace,Menlo,Consolas,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-weight:500;line-height:1.08;letter-spacing:-.02em;margin:0}h1{font-size:clamp(32px,4.6vw,46px)}h2{font-size:clamp(24px,3vw,32px)}
+p{margin:0;max-width:66ch}a{color:inherit;text-underline-offset:3px}
+.wrap{max-width:1240px;margin:0 auto;padding-inline:max(16px,2vw)}
+button{font:500 15px/1 Geist,system-ui,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px;min-height:44px;padding:0 16px;cursor:pointer}
+button:hover{border-color:var(--ink)}:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+button[aria-pressed=true],button[aria-checked=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{padding:28px 0 20px;display:flex;flex-wrap:wrap;gap:12px 40px;align-items:end;justify-content:space-between}
+header p{color:var(--soft);margin-top:10px}
+header nav{display:flex;gap:20px}
+.read{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(0,1fr));border-top:2px solid var(--ink)}
+.read>div{padding:14px 18px 16px 0}.read>div+div{padding-left:18px;border-left:1px solid var(--line)}
+.read span{display:block;font-size:14px;color:var(--soft)}
+.read b{font-weight:500;font-size:clamp(26px,3.4vw,42px);line-height:1.15;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.read b.bad{background:var(--hot);color:#0c0d0e;padding:0 .18em;margin-left:-.18em;border-radius:4px}
+.seg{display:inline-flex;margin-top:8px}.seg button{border-radius:0;min-width:76px}.seg button:first-child{border-radius:6px 0 0 6px}.seg button:last-child{border-radius:0 6px 6px 0;border-left:0}
+.seg button[aria-checked=true].warn{background:var(--hot);border-color:var(--hot);color:#0c0d0e}
+#scope{background:var(--panel);border-block:1px solid var(--line)}
+#scope canvas{display:block;width:100%;height:330px}
+.bar{display:flex;padding-block:12px 28px;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between}
+#now{font-size:17px;min-height:1.6em;flex:1 1 380px}
+.speed{display:flex;gap:8px;flex-wrap:wrap}
+@media(max-width:760px){.read{grid-template-columns:repeat(3,minmax(0,1fr))}.read>div:first-child{grid-column:1/-1;border-bottom:1px solid var(--line)}.read>div:nth-child(2){padding-left:0;border-left:0}.read>div{padding-right:8px}.read>div+div{padding-left:10px}#scope canvas{height:300px}}
+</style>
+<main>
+<div class="wrap">
+<header>
+  <div><h1>Ember RTOS</h1>
+  <p>A preemptive real-time kernel for ARM Cortex-M3. The compiled ARM firmware is running in this page, on a simulated chip.</p></div>
+  <nav id="links"></nav>
+</header>
+<section class="read" aria-label="Controls and readings">
+  <div><span id="pi-label">Priority inheritance</span>
+    <div class="seg" role="radiogroup" aria-labelledby="pi-label"><button id="pi-on" role="radio" aria-checked="true">On</button><button id="pi-off" role="radio" aria-checked="false" class="warn">Off</button></div></div>
+  <div><span>bus_mgr response</span><b id="last">–</b></div>
+  <div><span>Worst so far</span><b id="worst">–</b></div>
+  <div><span>Missed deadlines</span><b id="miss">0</b></div>
+</section>
+</div>
+<div id="scope"><div class="wrap"><canvas id="cv" role="img" aria-label="Timeline showing which task has the CPU"></canvas></div></div>
+<div class="wrap bar">
+  <p id="now" aria-live="off">Starting the chip…</p>
+  <div class="speed" role="group" aria-label="Simulation speed"><button id="pause" aria-pressed="false">Pause</button><button data-speed="0.02">1/50 speed</button><button data-speed="0.1" aria-pressed="true">1/10 speed</button><button data-speed="1">Real time</button></div>
+</div>
+
+<style>
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:32px 48px;padding-block:44px 52px}
+.dark{background:#0c0d0e;color:#eceded}
+.dark p{color:#b6babf}.dark h2+p{margin-top:14px}.dark p+p{margin-top:12px}
+.dark button{background:#1e2023;color:#eceded;border-color:#45494f}.dark button:hover{border-color:#fff}
+#term{height:340px;overflow:auto;margin:0;padding:16px;background:#1b1d20;border-radius:8px;font:14px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:#eceded;cursor:text}
+#term:focus{outline:2px solid var(--hot)}#term::after{content:'▍';color:var(--hot)}
+.cmds{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.cmds button{font-family:var(--mono);font-weight:400}
+@media(max-width:860px){.two{grid-template-columns:minmax(0,1fr)}#term{font-size:13px;padding:12px}}
+</style>
+<section class="dark"><div class="wrap two">
+  <div><h2>Break it from the serial port</h2>
+    <p>This is the firmware's own shell, talking over a simulated UART. Click in it and type, or use the buttons.</p>
+    <p><b>overflow</b> starts a task that recurses forever. Every stack has a 128-byte no-access zone at its end, enforced by the memory protection unit, so the kernel catches the overflow, removes that task and carries on. <b>wild</b> does the same with a bad pointer.</p></div>
+  <div><pre id="term" tabindex="0" role="log" aria-label="Serial terminal. Type to send keys."></pre>
+    <div class="cmds"><button data-cmd="ps">ps</button><button data-cmd="stats">stats</button><button data-cmd="overflow">overflow</button><button data-cmd="wild">wild</button><button data-cmd="help">help</button></div></div>
+</div></section>
+
+<style>
+.story{padding-block:48px 20px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px 56px}
+.cmp{display:grid;gap:18px;align-content:start}.cmp div{display:grid;gap:4px}
+.cmp i{display:block;height:34px;background:var(--ink);border-radius:3px;position:relative}.cmp .off i{background:var(--hot)}
+.cmp .limit{font-size:14px;color:var(--soft);border-left:2px solid var(--ink);padding-left:8px;margin-left:50%}
+.cmp b{font-weight:500}
+.facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;border-top:2px solid var(--ink);margin-block:36px 0}
+.facts div{padding:16px 18px 40px 0}.facts div+div{border-left:1px solid var(--line);padding-left:18px}
+.facts b{display:block;font-weight:500;font-size:30px;line-height:1.2;letter-spacing:-.02em}.facts span{color:var(--soft);font-size:15px;line-height:1.45;display:block;margin-top:6px}
+@media(max-width:860px){.facts b{font-size:23px}.story{grid-template-columns:minmax(0,1fr)}.facts{grid-template-columns:repeat(2,minmax(0,1fr))}.facts div{padding-bottom:22px}.facts div:nth-child(3){padding-left:0;border-left:0}}
+footer{border-top:1px solid var(--line);padding-block:20px 40px;color:var(--soft);font-size:15px}
+</style>
+<div class="wrap">
+<section class="story">
+  <div style="display:grid;gap:14px;align-content:start"><h2>The bug that rebooted a Mars lander</h2>
+  <p>In 1997 Mars Pathfinder kept resetting itself. A low-priority weather task held a lock that the urgent bus manager needed, and a medium-priority communications task kept the weather task from ever finishing with it.</p>
+  <p>The demo recreates that. With inheritance on, a task holding the lock borrows the priority of whoever is waiting, so it finishes quickly and hands over.</p></div>
+  <div class="cmp" aria-label="Worst response time of the bus manager">
+    <div><span>Inheritance on: <b>9.2 ms</b></span><i style="width:18.4%"></i></div>
+    <div class="off"><span>Inheritance off: <b>49.5 ms</b>, every deadline missed</span><i style="width:99%"></i></div>
+    <div class="limit">25 ms deadline</div>
+    <p style="font-size:14px;color:var(--soft)">Worst bus_mgr response over 100 cycles each, in simulated time.</p></div>
+</section>
+<section class="facts" aria-label="Kernel facts">
+  <div><b>19 tests</b><span>63 checks on the target, passing on both QEMU and this simulator</span></div>
+  <div><b>64 instructions</b><span>from PendSV entry to the next task running</span></div>
+  <div><b>O(1)</b><span>task selection, using count-leading-zeros on a 32-bit ready mask</span></div>
+  <div><b>0 mallocs</b><span>every task, stack, queue and mutex is statically allocated</span></div>
+</section>
+<footer>Timing comes from a simulator with an approximate cycle model, not from a physical board.</footer>
+</div>
+</main>
+
+<script src="m3sim.js"></script>
+<script src="sim-api.js"></script>
+<script src="programs.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const LINKS = [['Source on GitHub', 'https://github.com/soumyanilain/ember-rtos'], ['The simulator', 'https://soumyanilain.github.io/cortex-m3-sim/']];
+$('links').innerHTML = LINKS.map(([t, u]) => `<a href="${u}">${t}</a>`).join('');
+
+const CYC_MS = 25000, WINDOW = 220 * CYC_MS, DEADLINE = 25 * CYC_MS;
+const K = { SWITCH: 1, BLOCK: 2, LOCK: 3, UNLOCK: 4, PRIO: 5, FAULT: 6 };
+const EVENT = 8, RING = 1024;
+let sim, speed = 0.1, paused = false, lastFrame = 0, debt = 0;
+let names = [], base = [], rows = [], head = 0, prevCycle = 0, time = 0;
+let runs = [], waits = [], holds = [], starts = [], cur = null, prio = [];
+let traceBuf, traceHead, taskTable, taskCount;
+
+const cstr = a => { let s = ''; for (let c; (c = sim.memory(a, 1).getUint8(0)); a++) s += String.fromCharCode(c); return s; };
+function readTasks() {                 // offsets match struct em_task in kernel/ember.h
+  const n = sim.peek(taskCount);
+  for (let i = names.length; i < n; i++) {
+    const t = sim.peek(taskTable + 4 * i);
+    names[i] = cstr(sim.peek(t + 56));
+    base[i] = prio[i] = sim.memory(t + 61, 1).getUint8(0);
+  }
+  rows = names.map((_, i) => i).sort((a, b) => base[b] - base[a]);
+}
+function pullTrace() {
+  const h = sim.peek(traceHead);
+  if (h - head > RING) head = h - RING;
+  for (; head < h; head++) {
+    const v = sim.memory(traceBuf + (head % RING) * EVENT, EVENT);
+    const c = v.getUint32(0, true), kind = v.getUint8(4), task = v.getUint8(5), arg = v.getUint16(6, true);
+    time += (c - prevCycle) >>> 0; prevCycle = c;
+    if (task >= names.length) readTasks();
+    if (kind === K.SWITCH) {
+      if (cur) cur.end = time;
+      cur = { task, start: time, end: null, boosted: prio[task] > base[task] };
+      runs.push(cur);
+      if (names[task] === 'bus_mgr' && !(time - (starts.at(-1) ?? -1e12) < 60 * CYC_MS)) starts.push(time);
+    } else if (kind === K.PRIO) {
+      prio[task] = arg;
+      if (cur && cur.task === task) { cur.end = time; cur = { task, start: time, end: null, boosted: arg > base[task] }; runs.push(cur); }
+    } else if (kind === K.BLOCK) waits.push({ task, start: time, end: null });
+    else if (kind === K.LOCK) { const w = waits.findLast(w => w.task === task && !w.end); if (w) w.end = time; holds.push({ task, start: time, end: null }); }
+    else if (kind === K.UNLOCK) { const o = holds.findLast(o => o.task === task && !o.end); if (o) o.end = time; }
+    else if (kind === K.FAULT && cur) { cur.end = time; cur.dead = true; cur = null; }
+  }
+  const old = clock() - WINDOW * 1.2, keep = s => !s.end || s.end > old;
+  runs = runs.filter(keep); waits = waits.filter(keep); holds = holds.filter(keep); starts = starts.filter(t => t > old);
+}
+const clock = () => time + ((sim.peek(0xE0001004) - prevCycle) >>> 0);
+
+const cv = $('cv'), g = cv.getContext('2d');
+let hatch;
+function draw() {
+  const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const css = getComputedStyle(cv), ink = css.color, probe = n => { cv.style.outlineColor = `var(${n})`; return getComputedStyle(cv).outlineColor; };
+  const mid = probe('--mid'), line = probe('--line'), soft = probe('--soft'), hot = '#ff4f00';
+  g.clearRect(0, 0, W, H);
+  const small = W < 600, left = small ? 76 : 150, right = W - 4, top = 14, bottom = H - 30;
+  const shown = rows.filter(i => names[i] !== 'victim' || runs.some(r => r.task === i));
+  const rh = (bottom - top) / shown.length, now = clock(), x = t => left + (t - now + WINDOW) / WINDOW * (right - left);
+  g.font = `${small ? 12 : 14}px Geist, system-ui, sans-serif`; g.textBaseline = 'middle';
+  // 20 ms scale
+  g.strokeStyle = line; g.fillStyle = soft; g.lineWidth = 1; g.textAlign = 'center';
+  for (let t = Math.ceil((now - WINDOW) / (20 * CYC_MS)) * 20 * CYC_MS; t <= now; t += 20 * CYC_MS) {
+    if (t < 0) continue;
+    const px = x(t), ms = Math.round(t / CYC_MS), major = ms % 100 === 0;
+    g.beginPath(); g.moveTo(px, major ? top : bottom); g.lineTo(px, bottom + (major ? 8 : 5)); g.stroke();
+    if ((major || (!small && [40, 60].includes(ms % 100))) && px > left + 14 && px < right - 24) g.fillText(`${ms} ms`, px, bottom + 19);
+  }
+  hatch = g.createPattern(hatchTile(hot), 'repeat');
+  shown.forEach((i, r) => {
+    const y = top + r * rh, bh = Math.min(30, rh * .66), by = y + (rh - bh) / 2;
+    g.textAlign = 'left'; g.fillStyle = ink; g.fillText(names[i], 0, y + rh / 2);
+    if (!small) { g.fillStyle = soft; g.textAlign = 'right'; g.fillText(prio[i] > base[i] ? `${base[i]}→${prio[i]}` : `${base[i]}`, left - 14, y + rh / 2); }
+    g.strokeStyle = line; g.beginPath(); g.moveTo(left, y + rh); g.lineTo(right, y + rh); g.stroke();
+    const box = (s, fill) => { const a = Math.max(left, x(s.start)), b = Math.min(right, x(s.end ?? now)); if (b < left) return; g.fillStyle = fill; g.fillRect(a, by, Math.max(b - a, 1.5), bh); };
+    for (const w of waits) if (w.task === i) box(w, hatch);
+    for (const s of runs) if (s.task === i) box(s, names[i] === 'idle' || names[i] === 'shell' ? line : names[i] === 'bus_mgr' || s.boosted ? hot : names[i] === 'comms' ? mid : ink);
+    for (const h of holds) if (h.task === i && ['weather', 'bus_mgr'].includes(names[i])) {
+      const a = Math.max(left, x(h.start)), b = Math.min(right, x(h.end ?? now));
+      if (b > left) { g.fillStyle = ink; g.fillRect(a, by + bh + 2, b - a, 3); }
+    }
+    if (names[i] === 'bus_mgr') for (const s of starts) {
+      const px = x(s + DEADLINE); if (px < left || px > right) continue;
+      g.fillStyle = ink; g.fillRect(px - 1, by - 5, 2, bh + 10);
+      if (!small && px < right - 60) { g.textAlign = 'left'; g.fillText('deadline', px + 6, by + bh / 2); }
+    }
+  });
+}
+let tile;
+function hatchTile(color) {
+  if (tile) return tile;
+  tile = document.createElement('canvas'); tile.width = tile.height = 16;
+  const t = tile.getContext('2d'); t.strokeStyle = color; t.lineWidth = 4;
+  for (const o of [-16, 0, 16]) { t.beginPath(); t.moveTo(o, 16); t.lineTo(o + 16, 0); t.stroke(); }
+  return tile;
+}
+
+const ms = us => us ? (us / 1000).toFixed(1) + ' ms' : '–';
+const set = (el, t, bad) => { if (el.textContent !== t) el.textContent = t; el.classList.toggle('bad', !!bad); };
+function readings() {
+  const last = sim.variable('demo_response_us'), worst = sim.variable('demo_worst_us'), miss = sim.variable('demo_misses');
+  set($('last'), ms(last), last > 25000); set($('worst'), ms(worst), worst > 25000); set($('miss'), String(miss), miss > 0);
+  const on = sim.variable('demo_inheritance') === 1;
+  $('pi-on').setAttribute('aria-checked', on); $('pi-off').setAttribute('aria-checked', !on);
+  const waiting = waits.find(w => !w.end), who = cur && names[cur.task];
+  let t = who === 'idle' || !who ? 'Nothing to do, so the CPU is asleep.' : `${who} has the CPU.`;
+  if (waiting && who === 'weather') t = 'weather holds the lock and bus_mgr is waiting' + (cur.boosted ? ', so weather runs at bus_mgr’s priority.' : '.');
+  if (waiting && who === 'comms') t = 'comms is running. weather cannot finish, so bus_mgr cannot start.';
+  if (speed < 1 || paused) set($('now'), t);
+  else set($('now'), on ? 'Orange stripes are bus_mgr waiting. The wait stays short.' : 'Orange stripes are bus_mgr waiting. It misses every deadline.');
+}
+
+const term = $('term');
+let text = '';
+function terminal() {
+  const s = sim.take();
+  if (!s) return;
+  for (const c of s) text = c === '\b' ? text.slice(0, -1) : c === '\r' ? text : text + c;
+  text = text.slice(-6000);
+  term.textContent = text; term.scrollTop = term.scrollHeight;
+}
+// Shell commands should feel instant even in slow motion, so typing gets a short burst of real time.
+let burst = 0;
+function send(s) { sim.send(s); burst = Math.max(burst, 0.25); if (paused) toggle(); }
+function toggle() { paused = !paused; $('pause').setAttribute('aria-pressed', paused); $('pause').textContent = paused ? 'Resume' : 'Pause'; }
+
+function frame(t) {
+  const dt = Math.min(0.05, (t - lastFrame) / 1000); lastFrame = t;
+  if (!paused) {
+    let rate = speed;
+    if (burst > 0) { rate = Math.max(speed, 1); burst -= dt; }
+    debt += dt * rate * sim.hz;
+    if (debt > 0) debt -= sim.run(Math.floor(debt));
+    pullTrace(); terminal(); readings();
+  }
+  draw();
+  requestAnimationFrame(frame);
+}
+
+openSim(PROGRAMS.demo).then(s => {
+  sim = s;
+  [traceBuf, traceHead, taskTable, taskCount] = ['em_trace_buf', 'em_trace_head', 'em_all_tasks', 'em_task_count'].map(sim.symbol);
+  while (sim.cycles() < 12 * WINDOW / 4) { sim.run(50000); pullTraceSafe(); }   // start with a full timeline
+  terminal();
+  $('pi-on').onclick = () => send('pi on\r');
+  $('pi-off').onclick = () => send('pi off\r');
+  $('pause').onclick = toggle;
+  document.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => {
+    speed = +b.dataset.speed; if (paused) toggle();
+    document.querySelectorAll('[data-speed]').forEach(o => o.setAttribute('aria-pressed', o === b));
+  });
+  document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => send(b.dataset.cmd + '\r'));
+  term.onkeydown = e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const c = e.key === 'Enter' ? '\r' : e.key === 'Backspace' ? '\x7f' : e.key.length === 1 ? e.key : '';
+    if (c && c.charCodeAt(0) < 128) { e.preventDefault(); send(c); }
+  };
+  requestAnimationFrame(t => { lastFrame = t; frame(t); });
+}).catch(e => { $('now').textContent = 'The simulator could not start: ' + e.message; });
+function pullTraceSafe() { if (sim.peek(taskCount) && sim.peek(traceHead)) pullTrace(); }
+}
+</script>
+</body>
+</html>
